@@ -344,7 +344,5 @@ export async function ensureSchema(client: Client): Promise<void> {
     );`,
   ];
 
-  for (const stmt of statements) {
-    await client.execute(stmt);
-  }
+  await client.batch(statements, "write");
 }

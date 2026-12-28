@@ -161,7 +161,10 @@ export async function parseWithGeminiVisionTS(params: {
     params.mode === "pdf" ||
     (params.mode === "auto" && mimeType === "application/pdf");
   const tipoOrigem: "PDF_ITAU" | "PRINT_MOBILE" = isPdf ? "PDF_ITAU" : "PRINT_MOBILE";
-  const model = process.env.GEMINI_VISION_MODEL?.trim() || "gemini-3.5-flash-lite";
+  const model =
+    process.env.GEMINI_MODEL?.trim() ||
+    process.env.GEMINI_VISION_MODEL?.trim() ||
+    "gemini-3.5-flash-lite";
 
   const prompt = isPdf
     ? `Você é um auditor financeiro especialista em faturas Itaú Personnalité Mastercard Black.
@@ -246,7 +249,9 @@ IMPORTANTE: se uma linha tiver "R$ 570,30 em 5x", informe valor_total_compra=570
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => "");
-    throw new Error(`Gemini Vision retornou HTTP ${resp.status}: ${errText.slice(0, 240)}`);
+    throw new Error(
+      `Gemini Vision (${model}) retornou HTTP ${resp.status}: ${errText || resp.statusText}`
+    );
   }
 
   const data = (await resp.json()) as {

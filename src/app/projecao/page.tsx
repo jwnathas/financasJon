@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   ResponsiveContainer,
   AreaChart,
@@ -13,8 +13,9 @@ import {
   CartesianGrid,
   Tooltip,
 } from "recharts";
-import { Check, RotateCcw } from "lucide-react";
+import { AlertTriangle, Check, RotateCcw, X } from "lucide-react";
 import type { DividaMaeSummary, ProjectionResult } from "@/lib/domain/cashflow";
+import { applyOptimisticToggleDividaMae } from "@/lib/domain/optimistic";
 import { formatBRL, formatCompetenciaLabel, formatPct } from "@/lib/domain/money";
 
 export default function ProjecaoPage() {
@@ -27,7 +28,11 @@ export default function ProjecaoPage() {
   const [projection, setProjection] = useState<ProjectionResult | null>(null);
   const [dividaMae, setDividaMae] = useState<DividaMaeSummary | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busyMaeId, setBusyMaeId] = useState<number | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
+
+  const maeInFlightRef = useRef(0);
+  const maeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastMaeServerRef = useRef<DividaMaeSummary | null>(null);
 
   const fetchData = useCallback(async () => {
     const params = new URLSearchParams({
@@ -41,7 +46,12 @@ export default function ProjecaoPage() {
     const resp = await fetch(`/api/projecao?${params.toString()}`, { cache: "no-store" });
     const json = await resp.json();
     if (json.projection) setProjection(json.projection);
-    if (json.dividaMae) setDividaMae(json.dividaMae);
+    if (json.dividaMae) {
+      lastMaeServerRef.current = json.dividaMae;
+      if (maeInFlightRef.current === 0) {
+        setDividaMae(json.dividaMae);
+      }
+    }
     setLoading(false);
   }, [teto, useCustomMae, parcelaMae, rendaExtra, horizonte]);
 
@@ -52,20 +62,47 @@ export default function ProjecaoPage() {
     return () => window.removeEventListener("finops:refresh", handler);
   }, [fetchData]);
 
-  async function toggleMaeParcela(parcelaId: number, pago: boolean) {
-    setBusyMaeId(parcelaId);
-    try {
-      const resp = await fetch("/api/divida-mae", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ parcelaId, pago }),
+  function toggleMaeParcela(parcelaId: number, pago: boolean) {
+    setErrorToast(null);
+    setDividaMae((prev) =>
+      prev ? applyOptimisticToggleDividaMae(prev, { parcelaId, pago }) : prev
+    );
+    maeInFlightRef.current += 1;
+
+    maeQueueRef.current = maeQueueRef.current
+      .then(async () => {
+        const resp = await fetch("/api/divida-mae", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ parcelaId, pago }),
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(json.error || "Falha ao atualizar parcela da mãe.");
+        }
+        if (json.dividaMae) {
+          lastMaeServerRef.current = json.dividaMae;
+          if (maeInFlightRef.current === 1) {
+            setDividaMae(json.dividaMae);
+          }
+        }
+      })
+      .catch((err) => {
+        if (lastMaeServerRef.current) {
+          setDividaMae(lastMaeServerRef.current);
+        }
+        setErrorToast(
+          err instanceof Error
+            ? err.message
+            : "Não foi possível salvar a parcela. Estado revertido."
+        );
+      })
+      .finally(() => {
+        maeInFlightRef.current = Math.max(0, maeInFlightRef.current - 1);
+        if (maeInFlightRef.current === 0 && lastMaeServerRef.current) {
+          setDividaMae(lastMaeServerRef.current);
+        }
       });
-      const json = await resp.json();
-      if (json.dividaMae) setDividaMae(json.dividaMae);
-      await fetchData();
-    } finally {
-      setBusyMaeId(null);
-    }
   }
 
   function resetSimulation() {
@@ -404,13 +441,29 @@ export default function ProjecaoPage() {
           </span>
         </div>
 
+        {errorToast && (
+          <div className="rounded-xl fin-tint-rose px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2 font-medium">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{errorToast}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setErrorToast(null)}
+              aria-label="Dispensar aviso"
+              className="p-1 rounded-lg hover:bg-black/10 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* 11 Checkboxes compactos estilo Figma */}
         <div className="flex flex-wrap gap-2">
           {dividaMae.parcelas.map((p) => (
             <button
               key={p.id}
               type="button"
-              disabled={busyMaeId === p.id}
               onClick={() => toggleMaeParcela(p.id, !p.pago)}
               title={`${formatCompetenciaLabel(p.mesRef)} · ${formatBRL(p.valorPlanejado)} (${p.forma})`}
               className={`h-11 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer ${

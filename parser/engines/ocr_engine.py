@@ -153,7 +153,11 @@ class GeminiVisionEngine:
         if not api_key:
             return None
 
-        model = os.environ.get("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite").strip()
+        model = (
+            os.environ.get("GEMINI_MODEL", "").strip()
+            or os.environ.get("GEMINI_VISION_MODEL", "").strip()
+            or "gemini-3.5-flash-lite"
+        )
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
 
         parts: list[dict[str, Any]] = [{"text": prompt}]

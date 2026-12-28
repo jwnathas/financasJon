@@ -1,14 +1,21 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import {
   Clock,
   Check,
   ChevronDown,
   ChevronUp,
-  RefreshCw,
+  AlertTriangle,
+  X,
 } from "lucide-react";
 import type { MonthlyDashboardSummary, PayableItemView } from "@/lib/domain/cashflow";
+import {
+  applyOptimisticQuitarGrupo,
+  applyOptimisticToggleItem,
+  applyOptimisticToggleReembolso,
+  applyOptimisticToggleSalario,
+} from "@/lib/domain/optimistic";
 import {
   formatBRL,
   formatCompetenciaLabel,
@@ -19,17 +26,28 @@ import {
 export default function DashboardPage() {
   const [data, setData] = useState<MonthlyDashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
   const [filterStatus, setFilterStatus] = useState<"TODOS" | "PENDENTES" | "PAGOS">("TODOS");
   const [filterDest, setFilterDest] = useState<string>("TODOS");
   const [showOpenInvoiceItems, setShowOpenInvoiceItems] = useState(false);
   const [showDetailedItems, setShowDetailedItems] = useState(false);
 
+  // Fila leve de mutações: garante 0ms na UI + ordem estrita no Turso + sincronização apenas ao drenar
+  const inFlightRef = useRef(0);
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastServerSnapshotRef = useRef<MonthlyDashboardSummary | null>(null);
+
   const loadDashboard = useCallback(async () => {
     try {
       const resp = await fetch("/api/dashboard", { cache: "no-store" });
+      if (!resp.ok) return;
       const json = await resp.json();
-      if (json.dashboard) setData(json.dashboard);
+      if (json.dashboard) {
+        lastServerSnapshotRef.current = json.dashboard;
+        if (inFlightRef.current === 0) {
+          setData(json.dashboard);
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -42,99 +60,143 @@ export default function DashboardPage() {
     return () => window.removeEventListener("finops:refresh", handler);
   }, [loadDashboard]);
 
-  async function toggleItem(item: PayableItemView) {
-    if (!data) return;
-    const key = `${item.kind}-${item.id}`;
-    setBusyKey(key);
-    try {
-      const payload =
-        item.kind === "CONTA"
-          ? {
-              action: "toggle_conta",
-              contaId: item.id,
-              competencia: data.competenciaPagar,
-              pago: !item.pago,
+  const enqueueOptimisticMutation = useCallback(
+    (
+      optimisticUpdate: (prev: MonthlyDashboardSummary) => MonthlyDashboardSummary,
+      requestFn: () => Promise<Response>
+    ) => {
+      setErrorToast(null);
+      setData((prev) => (prev ? optimisticUpdate(prev) : prev));
+      inFlightRef.current += 1;
+
+      queueRef.current = queueRef.current
+        .then(async () => {
+          const resp = await requestFn();
+          const json = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            throw new Error(json.error || "Falha ao sincronizar com o banco.");
+          }
+          if (json.dashboard) {
+            lastServerSnapshotRef.current = json.dashboard;
+            if (inFlightRef.current === 1) {
+              setData(json.dashboard);
             }
-          : {
-              action: "toggle_avulso",
-              avulsoId: item.id,
-              pago: !item.pago,
-            };
-      const resp = await fetch("/api/pagamentos", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const json = await resp.json();
-      if (json.dashboard) setData(json.dashboard);
-    } finally {
-      setBusyKey(null);
-    }
+          }
+        })
+        .catch((err) => {
+          // Rollback seguro para último snapshot confirmado do servidor
+          if (lastServerSnapshotRef.current) {
+            setData(lastServerSnapshotRef.current);
+          }
+          setErrorToast(
+            err instanceof Error
+              ? err.message
+              : "Não foi possível salvar a alteração. Estado revertido."
+          );
+        })
+        .finally(() => {
+          inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+          if (inFlightRef.current === 0 && lastServerSnapshotRef.current) {
+            setData(lastServerSnapshotRef.current);
+          }
+        });
+    },
+    []
+  );
+
+  function toggleItem(item: PayableItemView) {
+    if (!data) return;
+    const nextPago = !item.pago;
+    const competencia = data.competenciaPagar;
+    const payload =
+      item.kind === "CONTA"
+        ? {
+            action: "toggle_conta",
+            contaId: item.id,
+            competencia,
+            pago: nextPago,
+          }
+        : {
+            action: "toggle_avulso",
+            avulsoId: item.id,
+            pago: nextPago,
+          };
+
+    enqueueOptimisticMutation(
+      (prev) =>
+        applyOptimisticToggleItem(prev, {
+          kind: item.kind,
+          id: item.id,
+          pago: nextPago,
+        }),
+      () =>
+        fetch("/api/pagamentos", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+    );
   }
 
-  async function quitarGrupo(
-    key: string,
+  function quitarGrupo(
+    _key: string,
     destinatario: string,
     contaIds: number[],
     avulsoIds: number[],
     pago: boolean
   ) {
     if (!data) return;
-    setBusyKey(key);
-    try {
-      const resp = await fetch("/api/pagamentos", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "quitar_grupo",
-          competencia: data.competenciaPagar,
-          destinatario,
-          pago,
-          contaIds,
-          avulsoIds,
-        }),
-      });
-      const json = await resp.json();
-      if (json.dashboard) setData(json.dashboard);
-    } finally {
-      setBusyKey(null);
-    }
+    const competencia = data.competenciaPagar;
+
+    enqueueOptimisticMutation(
+      (prev) => applyOptimisticQuitarGrupo(prev, { contaIds, avulsoIds, pago }),
+      () =>
+        fetch("/api/pagamentos", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "quitar_grupo",
+            competencia,
+            destinatario,
+            pago,
+            contaIds,
+            avulsoIds,
+          }),
+        })
+    );
   }
 
-  async function toggleReembolso(parcelaId: number, recebido: boolean) {
-    setBusyKey(`reemb-${parcelaId}`);
-    try {
-      const resp = await fetch("/api/reembolsos", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ parcelaId, recebido }),
-      });
-      const json = await resp.json();
-      if (json.dashboard) setData(json.dashboard);
-    } finally {
-      setBusyKey(null);
-    }
+  function toggleReembolso(parcelaId: number, recebido: boolean) {
+    enqueueOptimisticMutation(
+      (prev) => applyOptimisticToggleReembolso(prev, { parcelaId, recebido }),
+      () =>
+        fetch("/api/reembolsos", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ parcelaId, recebido }),
+        })
+    );
   }
 
-  async function toggleSalarioRecebido() {
+  function toggleSalarioRecebido() {
     if (!data) return;
-    setBusyKey("salario");
-    try {
-      const resp = await fetch("/api/dashboard", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          salarioRecebidoCompetencia: {
-            competencia: data.competenciaPagar,
-            recebido: !data.rendaDetalhes.salarioRecebido,
-          },
-        }),
-      });
-      const json = await resp.json();
-      if (json.dashboard) setData(json.dashboard);
-    } finally {
-      setBusyKey(null);
-    }
+    const nextRecebido = !data.rendaDetalhes.salarioRecebido;
+    const competencia = data.competenciaPagar;
+
+    enqueueOptimisticMutation(
+      (prev) => applyOptimisticToggleSalario(prev, nextRecebido),
+      () =>
+        fetch("/api/dashboard", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            salarioRecebidoCompetencia: {
+              competencia,
+              recebido: nextRecebido,
+            },
+          }),
+        })
+    );
   }
 
   const filteredGroups = useMemo(() => {
@@ -222,6 +284,24 @@ export default function DashboardPage() {
         </p>
       </div>
 
+      {/* Feedback discreto em caso de rollback */}
+      {errorToast && (
+        <div className="rounded-xl fin-tint-rose px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2 font-medium">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{errorToast}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setErrorToast(null)}
+            aria-label="Dispensar aviso"
+            className="p-1 rounded-lg hover:bg-black/10 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Linha 1: Dois Relógios */}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
         <div className="fin-card px-2.5 sm:px-4 py-3 sm:py-3.5 flex items-center justify-between gap-2">
@@ -288,7 +368,6 @@ export default function DashboardPage() {
           <button
             type="button"
             onClick={toggleSalarioRecebido}
-            disabled={busyKey === "salario"}
             className="mt-3 inline-flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] cursor-pointer w-fit"
           >
             <span
@@ -519,7 +598,6 @@ export default function DashboardPage() {
 
               <button
                 type="button"
-                disabled={busyKey === "ANA_ALL"}
                 onClick={() =>
                   quitarGrupo(
                     "ANA_ALL",
@@ -535,7 +613,6 @@ export default function DashboardPage() {
                     : "fin-btn-mint"
                 }`}
               >
-                {busyKey === "ANA_ALL" && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
                 <span>
                   {anaTotalQuitado
                     ? "Repasse Ana Jéssica quitado ✓"
@@ -552,12 +629,11 @@ export default function DashboardPage() {
                 title: grp.label,
                 subtitle: grp.quandoPagar,
               };
-              const isBusy = busyKey === grp.key;
               return (
                 <button
                   key={grp.key}
                   type="button"
-                  disabled={isBusy || grp.itensCount === 0}
+                  disabled={grp.itensCount === 0}
                   onClick={() =>
                     quitarGrupo(
                       grp.key,
@@ -649,11 +725,10 @@ export default function DashboardPage() {
                 <div className="max-h-[420px] overflow-y-auto space-y-1.5 pr-1">
                   {filteredItems.map((item) => {
                     const key = `${item.kind}-${item.id}`;
-                    const isBusy = busyKey === key;
                     return (
                       <div
                         key={key}
-                        onClick={() => !isBusy && toggleItem(item)}
+                        onClick={() => toggleItem(item)}
                         className={`flex items-center justify-between gap-3 rounded-xl fin-subtle px-3 py-2.5 transition cursor-pointer ${
                           item.pago ? "opacity-65" : ""
                         }`}
@@ -739,7 +814,6 @@ export default function DashboardPage() {
                       </div>
                       <button
                         type="button"
-                        disabled={busyKey === `reemb-${p.id}`}
                         onClick={() => toggleReembolso(p.id, !p.recebido)}
                         className={`h-9 px-3 rounded-xl text-xs font-semibold transition cursor-pointer shrink-0 ${
                           p.recebido

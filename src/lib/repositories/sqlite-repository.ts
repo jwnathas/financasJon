@@ -1,6 +1,6 @@
-import { asc, desc, eq, and } from "drizzle-orm";
+import { asc, desc, eq, sql } from "drizzle-orm";
 import crypto from "crypto";
-import type { Client } from "@libsql/client";
+import type { Client, InStatement } from "@libsql/client";
 import type { FinOpsDb } from "../db/client";
 import { getDb, getLibsqlClient } from "../db/client";
 import { seedDatabase } from "../db/seed";
@@ -34,6 +34,18 @@ export class SqliteFinOpsRepository implements IFinOpsRepository {
 
   private async ensureReady(): Promise<void> {
     if (this.initialized) return;
+    try {
+      const existing = await this.db
+        .select({ id: schema.configuracoes.id })
+        .from(schema.configuracoes)
+        .limit(1);
+      if (existing.length > 0) {
+        this.initialized = true;
+        return;
+      }
+    } catch {
+      // Tabela ainda não existe -> inicializa schema + seed abaixo
+    }
     await seedDatabase(this.db, this.client, { reset: false });
     this.initialized = true;
   }
@@ -126,44 +138,27 @@ export class SqliteFinOpsRepository implements IFinOpsRepository {
     lotePagamentoId?: string | null;
   }): Promise<void> {
     await this.ensureReady();
-    const [conta] = await this.db
-      .select()
-      .from(schema.contasEParcelas)
-      .where(eq(schema.contasEParcelas.id, params.contaId));
-    if (!conta) {
-      throw new Error(`Conta ${params.contaId} não encontrada`);
-    }
-
     const now = params.pago ? new Date().toISOString() : null;
-    const existing = await this.db
-      .select()
-      .from(schema.pagamentosContas)
-      .where(
-        and(
-          eq(schema.pagamentosContas.contaId, params.contaId),
-          eq(schema.pagamentosContas.competencia, params.competencia)
-        )
-      );
-
-    if (existing.length > 0) {
-      await this.db
-        .update(schema.pagamentosContas)
-        .set({
-          pago: params.pago,
-          valorPago: conta.valorMensal,
-          pagoEm: now,
-          lotePagamentoId: params.lotePagamentoId ?? null,
-        })
-        .where(eq(schema.pagamentosContas.id, existing[0].id));
-    } else {
-      await this.db.insert(schema.pagamentosContas).values({
-        contaId: params.contaId,
-        competencia: params.competencia,
-        pago: params.pago,
-        valorPago: conta.valorMensal,
-        pagoEm: now,
-        lotePagamentoId: params.lotePagamentoId ?? null,
-      });
+    const res = await this.client.execute({
+      sql: `INSERT INTO pagamentos_contas (conta_id, competencia, pago, valor_pago, pago_em, lote_pagamento_id)
+            SELECT id, ?, ?, valor_mensal, ?, ?
+            FROM contas_e_parcelas
+            WHERE id = ?
+            ON CONFLICT(conta_id, competencia) DO UPDATE SET
+              pago = excluded.pago,
+              valor_pago = excluded.valor_pago,
+              pago_em = excluded.pago_em,
+              lote_pagamento_id = excluded.lote_pagamento_id`,
+      args: [
+        params.competencia,
+        params.pago ? 1 : 0,
+        now,
+        params.lotePagamentoId ?? null,
+        params.contaId,
+      ],
+    });
+    if (res.rowsAffected === 0) {
+      throw new Error(`Conta ${params.contaId} não encontrada`);
     }
   }
 
@@ -194,22 +189,42 @@ export class SqliteFinOpsRepository implements IFinOpsRepository {
     const loteId = params.pago
       ? `LOTE_${params.destinatario}_${params.competencia}_${crypto.randomUUID().slice(0, 8)}`
       : "";
+    const now = params.pago ? new Date().toISOString() : null;
+    const loteVal = params.pago ? loteId : null;
+    const pagoInt = params.pago ? 1 : 0;
 
-    for (const contaId of params.contaIds) {
-      await this.toggleContaPagamento({
-        contaId,
-        competencia: params.competencia,
-        pago: params.pago,
-        lotePagamentoId: params.pago ? loteId : null,
+    const statements: InStatement[] = [];
+
+    if (params.contaIds.length > 0) {
+      const placeholders = params.contaIds.map(() => "?").join(", ");
+      statements.push({
+        sql: `INSERT INTO pagamentos_contas (conta_id, competencia, pago, valor_pago, pago_em, lote_pagamento_id)
+              SELECT id, ?, ?, valor_mensal, ?, ?
+              FROM contas_e_parcelas
+              WHERE id IN (${placeholders})
+              ON CONFLICT(conta_id, competencia) DO UPDATE SET
+                pago = excluded.pago,
+                valor_pago = excluded.valor_pago,
+                pago_em = excluded.pago_em,
+                lote_pagamento_id = excluded.lote_pagamento_id`,
+        args: [params.competencia, pagoInt, now, loteVal, ...params.contaIds],
       });
     }
-    for (const avulsoId of params.avulsoIds) {
-      await this.toggleAvulsoPagamento({
-        avulsoId,
-        pago: params.pago,
-        lotePagamentoId: params.pago ? loteId : null,
+
+    if (params.avulsoIds.length > 0) {
+      const placeholders = params.avulsoIds.map(() => "?").join(", ");
+      statements.push({
+        sql: `UPDATE gastos_avulsos
+              SET pago = ?, pago_em = ?, lote_pagamento_id = ?
+              WHERE id IN (${placeholders})`,
+        args: [pagoInt, now, loteVal, ...params.avulsoIds],
       });
     }
+
+    if (statements.length > 0) {
+      await this.client.batch(statements, "write");
+    }
+
     return { loteId };
   }
 
@@ -236,21 +251,21 @@ export class SqliteFinOpsRepository implements IFinOpsRepository {
     valorPago?: number;
   }): Promise<DividaMaeParcelaRow> {
     await this.ensureReady();
-    const [existing] = await this.db
-      .select()
-      .from(schema.dividaMaeParcelas)
-      .where(eq(schema.dividaMaeParcelas.id, params.parcelaId));
-    if (!existing) throw new Error(`Parcela da dívida da mãe ${params.parcelaId} não encontrada`);
-
+    const now = params.pago ? new Date().toISOString() : null;
     const [updated] = await this.db
       .update(schema.dividaMaeParcelas)
       .set({
         pago: params.pago,
-        valorPago: params.pago ? (params.valorPago ?? existing.valorPlanejado) : null,
-        pagoEm: params.pago ? new Date().toISOString() : null,
+        valorPago: params.pago
+          ? params.valorPago !== undefined
+            ? params.valorPago
+            : sql`${schema.dividaMaeParcelas.valorPlanejado}`
+          : null,
+        pagoEm: now,
       })
       .where(eq(schema.dividaMaeParcelas.id, params.parcelaId))
       .returning();
+    if (!updated) throw new Error(`Parcela da dívida da mãe ${params.parcelaId} não encontrada`);
     return updated;
   }
 
