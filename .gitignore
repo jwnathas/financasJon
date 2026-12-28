@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Next.js
+.next/
+out/
+
+# Dados privados, banco local, uploads e arquivos brutos sensíveis
+raw/
+data/seed_dados_auditados.json
+data/finops.db
+data/finops.db-wal
+data/finops.db-shm
+data/uploads/
+
+# Referências visuais pesadas / privadas
+docs/figma/
+docs/screenshots/
+
+# Environment (mantém apenas .env.example versionado)
+.env*
+!.env.example
+
+# Logs, cache e dossies locais com dados pessoais
+*.log
+*.tsbuildinfo
+docs/

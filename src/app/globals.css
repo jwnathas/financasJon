@@ -1,0 +1,167 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Light Mode — extraído de Visão geral · Desktop claro.png */
+  --bg-app: #f6f8fb;
+  --bg-sidebar: #ffffff;
+  --bg-card: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --bg-elevated: #e8eef5;
+  --border-subtle: #e5eaf1;
+  --border-strong: #d5dde8;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+
+  /* Mint Primary CTA */
+  --mint-cta: #8eeab9;
+  --mint-cta-hover: #76e3aa;
+  --mint-cta-text: #06281e;
+
+  /* Semantic Hero & Tinted Surfaces */
+  --hero-emerald-bg: #ebfbf2;
+  --hero-emerald-border: #c6f3da;
+  --tint-amber-bg: #fff8eb;
+  --tint-amber-border: #fde2b2;
+  --tint-indigo-bg: #eef2ff;
+  --tint-indigo-border: #d5ddff;
+  --tint-rose-bg: #fff1f3;
+  --tint-rose-border: #fecdd6;
+}
+
+.dark {
+  /* Dark Mode — extraído dos 12 mockups Dark do Figma */
+  --bg-app: #0a0f1a;
+  --bg-sidebar: #0d1321;
+  --bg-card: #101726;
+  --bg-subtle: #172033;
+  --bg-elevated: #1c263b;
+  --border-subtle: #1e293b;
+  --border-strong: #2a3750;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  /* Mint Primary CTA */
+  --mint-cta: #9ef0c5;
+  --mint-cta-hover: #b4f5d3;
+  --mint-cta-text: #06281e;
+
+  /* Semantic Hero & Tinted Surfaces */
+  --hero-emerald-bg: #0b221c;
+  --hero-emerald-border: #17493a;
+  --tint-amber-bg: #231c12;
+  --tint-amber-border: #47361c;
+  --tint-indigo-bg: #181c36;
+  --tint-indigo-border: #2f3668;
+  --tint-rose-bg: #26151c;
+  --tint-rose-border: #4c2230;
+}
+
+html {
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+}
+
+body {
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Utilitários semânticos ligados aos tokens do Figma */
+.fin-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+}
+
+.fin-subtle {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.fin-hero-emerald {
+  background-color: var(--hero-emerald-bg);
+  border: 1px solid var(--hero-emerald-border);
+}
+
+.fin-tint-amber {
+  background-color: var(--tint-amber-bg);
+  border: 1px solid var(--tint-amber-border);
+}
+
+.fin-tint-indigo {
+  background-color: var(--tint-indigo-bg);
+  border: 1px solid var(--tint-indigo-border);
+}
+
+.fin-tint-rose {
+  background-color: var(--tint-rose-bg);
+  border: 1px solid var(--tint-rose-border);
+}
+
+.fin-btn-mint {
+  background-color: var(--mint-cta);
+  color: var(--mint-cta-text);
+  font-weight: 600;
+  transition: background-color 150ms ease, transform 120ms ease;
+}
+
+.fin-btn-mint:hover {
+  background-color: var(--mint-cta-hover);
+}
+
+.fin-btn-mint:active {
+  transform: scale(0.985);
+}
+
+/* Safe areas iOS (Notch / Dynamic Island / Home Indicator) */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Range sliders estilizados no padrão Figma */
+input[type="range"].fin-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--border-strong);
+  outline: none;
+}
+
+input[type="range"].fin-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--slider-color, #10b981);
+  border: 2px solid var(--bg-card);
+  cursor: pointer;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+/* Scrollbar discreta */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.32);
+  border-radius: 9999px;
+}
