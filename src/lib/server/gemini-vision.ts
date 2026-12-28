@@ -161,7 +161,7 @@ export async function parseWithGeminiVisionTS(params: {
     params.mode === "pdf" ||
     (params.mode === "auto" && mimeType === "application/pdf");
   const tipoOrigem: "PDF_ITAU" | "PRINT_MOBILE" = isPdf ? "PDF_ITAU" : "PRINT_MOBILE";
-  const model = process.env.GEMINI_VISION_MODEL?.trim() || "gemini-2.5-flash";
+  const model = process.env.GEMINI_VISION_MODEL?.trim() || "gemini-3.5-flash-lite";
 
   const prompt = isPdf
     ? `Você é um auditor financeiro especialista em faturas Itaú Personnalité Mastercard Black.
