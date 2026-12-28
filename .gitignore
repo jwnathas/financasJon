@@ -29,3 +29,5 @@ docs/screenshots/
 *.log
 *.tsbuildinfo
 docs/
+.vercel
+.env*
